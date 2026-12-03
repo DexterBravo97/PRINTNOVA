@@ -1,5 +1,5 @@
 
-name: Extract PrintNova Project
+name: Extract PrintNova Android Project
 
 on:
   workflow_dispatch:
@@ -15,27 +15,75 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          persist-credentials: true
+          fetch-depth: 0
 
-      - name: Extract project ZIP
+      - name: Verify ZIP file
+        run: |
+          set -e
+
+          ZIP="PrintNova-GitHub-Upload.zip"
+
+          if [ ! -f "$ZIP" ]; then
+            echo "::error::PrintNova ZIP not found in repository root!"
+            ls -la
+            exit 1
+          fi
+
+          echo "ZIP found successfully."
+          unzip -t "$ZIP"
+
+      - name: Extract complete Android project
         run: |
           set -e
 
           mkdir -p /tmp/printnova
 
-          unzip -o PrintNova-GitHub-Upload.zip -d /tmp/printnova
+          unzip -o PrintNova-GitHub-Upload.zip \
+            -d /tmp/printnova
 
-          cp -a /tmp/printnova/. .
+          PROJECT_DIR=$(dirname "$(find /tmp/printnova \
+            -name settings.gradle.kts -print -quit)")
 
-          rm -rf /tmp/printnova
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "::error::Android project root not found!"
+            exit 1
+          fi
 
-          echo "Project extracted successfully!"
+          echo "Project root: $PROJECT_DIR"
 
-      - name: Commit project files
+          cp -a "$PROJECT_DIR/." .
+
+          echo "Checking extracted files..."
+
+          test -f settings.gradle.kts
+          test -f build.gradle.kts
+          test -f gradle.properties
+          test -f app/build.gradle.kts
+          test -f app/src/main/AndroidManifest.xml
+          test -f README.md
+
+          echo "All project files extracted!"
+
+      - name: Commit extracted files
         run: |
+          set -e
+
           git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.email \
+            "41898282+github-actions[bot]@users.noreply.github.com"
 
           git add -A
-          git commit -m "Upload complete PrintNova Android project" || true
-          git push
+
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+          else
+            git commit -m "Extract complete PrintNova Android project"
+            git push origin HEAD:${GITHUB_REF_NAME}
+          fi
+
+      - name: Verify final repository
+        run: |
+          echo "PrintNova project files:"
+          ls -la
+          ls -la app/src/main
+          echo "Extraction completed successfully!"
