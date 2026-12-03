@@ -1,16 +1,16 @@
 # PrintNova — source code guide
 
-## Main app UI
+## Public app interface
 `app/src/main/java/lk/techmaster/bluetoothprinter/MainActivity.kt`
 
-Contains the branded dashboard, POS WebView, paired Bluetooth printer selector, test print, print-service settings shortcut, printer profile selector and thermal roll preferences.
+Contains the native PrintNova dashboard, paired Bluetooth printer selector, test receipt action, PDF file picker, Android Print Service settings shortcut, printer profile selector and paper-width preferences. The private POS website, POS WebView and POS JavaScript bridge have been removed.
 
 ## Android system Print Service
 `PrintNovaPrintService.kt`
 
 - Registers a native Android `PrintService`.
 - Lists paired Bluetooth Classic devices as print destinations.
-- Advertises 58mm and 80mm custom thermal media.
+- Advertises 58mm and 80mm custom thermal media plus document formats scaled to thermal.
 - Receives Android print jobs and forwards the PDF descriptor to the raster engine.
 
 ## ESC/POS engine

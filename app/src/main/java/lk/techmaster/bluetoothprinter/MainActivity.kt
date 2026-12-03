@@ -19,12 +19,8 @@ import android.os.Build
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.view.Gravity
-import android.view.ViewGroup
 import android.view.View
-import android.webkit.JavascriptInterface
-import android.webkit.WebChromeClient
-import android.webkit.WebView
-import android.webkit.WebViewClient
+import android.view.ViewGroup
 import android.widget.*
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -33,9 +29,9 @@ import kotlin.concurrent.thread
 import kotlin.math.roundToInt
 
 class MainActivity : Activity() {
-    private lateinit var webView: WebView
     private lateinit var statusText: TextView
     private lateinit var printerText: TextView
+    private lateinit var connectionIndicator: View
     private var selectedPaperDots: Int = 576
     private var selectedPrinterProfile: String = "Generic ESC/POS"
     private var bluetoothSocket: BluetoothSocket? = null
@@ -45,258 +41,262 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQUEST_BLUETOOTH = 1001
+        private const val REQUEST_PDF = 1002
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         selectedPaperDots = prefs.getInt("paper_dots", 576)
         buildScreen()
         requestBluetoothPermissionIfNeeded()
-
-        webView.settings.javaScriptEnabled = true
-        webView.settings.domStorageEnabled = true
-        webView.settings.allowFileAccess = false
-        webView.settings.allowContentAccess = true
-        webView.webChromeClient = WebChromeClient()
-        webView.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
-                if (url == null) return false
-                return !url.startsWith("https://techmastermobile.ai.studio") &&
-                       !url.startsWith("about:")
-            }
-        }
-        webView.addJavascriptInterface(PosPrinterBridge(), "TechMasterPrinter")
-        webView.loadUrl("https://techmastermobile.ai.studio/")
-
         handleIncomingIntent(intent)
         restorePrinterLabel()
     }
 
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun systemBarHeight(resourceName: String): Int {
+        val resourceId = resources.getIdentifier(resourceName, "dimen", "android")
+        return if (resourceId > 0) resources.getDimensionPixelSize(resourceId) else 0
+    }
+
+    private fun rounded(color: Int, radius: Float = 18f, stroke: Int? = null): GradientDrawable =
+        GradientDrawable().apply {
+            setColor(color)
+            cornerRadius = dp(radius.toInt()).toFloat()
+            if (stroke != null) setStroke(dp(1), stroke)
+        }
+
+    private fun text(value: String, size: Float, color: Int, bold: Boolean = false): TextView =
+        TextView(this).apply {
+            text = value
+            textSize = size
+            setTextColor(color)
+            if (bold) setTypeface(typeface, Typeface.BOLD)
+        }
+
+    private fun button(title: String, icon: String, primary: Boolean = false, onClick: () -> Unit): LinearLayout {
+        val blue = Color.rgb(48, 91, 220)
+        val surface = if (primary) blue else Color.rgb(241, 244, 250)
+        val foreground = if (primary) Color.WHITE else Color.rgb(38, 53, 78)
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            background = rounded(surface, 14f)
+            isClickable = true
+            isFocusable = true
+            setPadding(dp(12), 0, dp(12), 0)
+            minimumHeight = dp(50)
+            addView(text(icon, 18f, foreground, true).apply {
+                gravity = Gravity.CENTER
+                includeFontPadding = false
+            }, LinearLayout.LayoutParams(dp(24), -1))
+            addView(text(title, 13f, foreground, true).apply {
+                gravity = Gravity.CENTER
+                setPadding(dp(5), 0, 0, 0)
+            })
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun card(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(18), dp(18), dp(18), dp(18))
+        background = rounded(Color.WHITE, 20f, Color.rgb(232, 236, 244))
+        elevation = dp(1).toFloat()
+    }
+
+    private fun addGap(parent: LinearLayout, height: Int) {
+        parent.addView(View(this), LinearLayout.LayoutParams(1, dp(height)))
+    }
+
     private fun buildScreen() {
-        val navy = Color.rgb(12, 22, 43)
-        val blue = Color.rgb(35, 103, 232)
-        val ink = Color.rgb(26, 37, 56)
-        val muted = Color.rgb(105, 119, 140)
-        val page = Color.rgb(245, 247, 251)
+        val page = Color.rgb(246, 248, 252)
+        val ink = Color.rgb(27, 39, 61)
+        val muted = Color.rgb(111, 123, 144)
+        val blue = Color.rgb(48, 91, 220)
 
-        fun rounded(color: Int, radius: Float = 20f, stroke: Int? = null): GradientDrawable =
-            GradientDrawable().apply {
-                setColor(color)
-                cornerRadius = radius
-                if (stroke != null) setStroke(1, stroke)
-            }
-
-        fun label(text: String, size: Float, color: Int, bold: Boolean = false): TextView =
-            TextView(this).apply {
-                this.text = text
-                textSize = size
-                setTextColor(color)
-                if (bold) setTypeface(typeface, Typeface.BOLD)
-            }
-
-        fun actionButton(text: String, background: Int, foreground: Int, onClick: () -> Unit): Button =
-            Button(this).apply {
-                this.text = text
-                textSize = 12f
-                isAllCaps = false
-                setTextColor(foreground)
-                this.background = rounded(background, 15f)
-                setPadding(12, 8, 12, 8)
-                setOnClickListener { onClick() }
-                minHeight = dp(48)
-                stateListAnimator = null
-            }
-
-        val outer = LinearLayout(this).apply {
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(page)
+            // Keep the dashboard clear of Android's status and navigation bars.
+            setPadding(0, systemBarHeight("status_bar_height"), 0, systemBarHeight("navigation_bar_height"))
         }
-
-        val top = LinearLayout(this).apply {
+        window.statusBarColor = page
+        window.navigationBarColor = page
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        val scroll = ScrollView(this).apply { isFillViewport = true }
+        val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(20), dp(20), dp(18))
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                intArrayOf(Color.rgb(11, 25, 52), Color.rgb(24, 67, 135), Color.rgb(35, 103, 232))
-            ).apply { cornerRadii = floatArrayOf(0f,0f,0f,0f,24f,24f,24f,24f) }
+            setPadding(dp(18), dp(22), dp(18), dp(24))
         }
 
-        val brandRow = LinearLayout(this).apply {
+        // Compact brand header
+        val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val appMark = TextView(this).apply {
-            text = "T"
-            textSize = 25f
+        val logo = TextView(this).apply {
+            text = "▤"
+            textSize = 27f
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
-            setTypeface(typeface, Typeface.BOLD)
-            background = rounded(Color.rgb(255,255,255), 16f)
-            setTextColor(navy)
-            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+            background = rounded(blue, 16f)
+            layoutParams = LinearLayout.LayoutParams(dp(54), dp(54))
         }
-        val brandText = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, 0, 0) }
-        brandText.addView(label("PRINTNOVA", 19f, Color.WHITE, true))
-        brandText.addView(label("Bluetooth • ESC/POS • Android Print Service", 11f, Color.rgb(218,230,250)))
-        brandRow.addView(appMark)
-        brandRow.addView(brandText)
-        top.addView(brandRow)
-
-        statusText = label("●  Ready to connect your printer", 12f, Color.rgb(222,235,255))
-        statusText.setPadding(0, dp(18), 0, 0)
-        top.addView(statusText)
-        outer.addView(top)
-
-        val scroll = ScrollView(this).apply { isFillViewport = false }
-        val content = LinearLayout(this).apply {
+        val brand = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(22))
+            setPadding(dp(13), 0, 0, 0)
         }
+        brand.addView(text("PrintNova", 23f, ink, true))
+        brand.addView(text("Simple, reliable mobile printing", 12f, muted))
+        header.addView(logo)
+        header.addView(brand, LinearLayout.LayoutParams(0, -2, 1f))
+        content.addView(header)
 
-        val connectionCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(16))
-            background = rounded(Color.WHITE, 20f, Color.rgb(229,234,242))
-        }
-        connectionCard.addView(label("PRINTER CONNECTION", 11f, muted, true))
-        printerText = label("No printer connected", 16f, ink, true)
-        printerText.setPadding(0, dp(8), 0, dp(4))
-        connectionCard.addView(printerText)
-        connectionCard.addView(label("Pair your ESC/POS printer in Android Bluetooth settings first.", 12f, muted))
-        val connectionActions = LinearLayout(this).apply {
+        addGap(content, 22)
+        content.addView(text("Printer connection", 18f, ink, true))
+        addGap(content, 10)
+
+        val connection = card()
+        val connectionTop = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(12), 0, 0)
+            gravity = Gravity.CENTER_VERTICAL
         }
-        connectionActions.addView(actionButton("Connect printer", blue, Color.WHITE) { showPairedPrinters() },
-            LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(6) })
-        connectionActions.addView(actionButton("Test print", Color.rgb(232,240,255), blue) { printTestReceipt() },
-            LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginStart = dp(6) })
-        connectionCard.addView(connectionActions)
-        content.addView(connectionCard, marginBottom(14))
+        connectionIndicator = View(this).apply {
+            background = rounded(Color.rgb(245, 174, 62), 50f)
+            layoutParams = LinearLayout.LayoutParams(dp(10), dp(10))
+        }
+        printerText = text("No printer connected", 16f, ink, true).apply {
+            setPadding(dp(9), 0, 0, 0)
+        }
+        connectionTop.addView(connectionIndicator)
+        connectionTop.addView(printerText)
+        connection.addView(connectionTop)
+        addGap(connection, 6)
+        connection.addView(text("Pair your Bluetooth ESC/POS printer with your phone, then connect here.", 12f, muted))
+        addGap(connection, 15)
+        val connectButton = button("Connect printer", "⌁", true) { showPairedPrinters() }
+        connection.addView(connectButton, LinearLayout.LayoutParams(-1, dp(50)))
+        addGap(connection, 9)
+        val testButton = button("Print test receipt", "▤", false) { printTestReceipt() }
+        connection.addView(testButton, LinearLayout.LayoutParams(-1, dp(50)))
+        content.addView(connection)
 
-        val settingsCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(16))
-            background = rounded(Color.WHITE, 20f, Color.rgb(229,234,242))
-        }
-        settingsCard.addView(label("PRINT PREFERENCES", 11f, muted, true))
-        settingsCard.addView(label("Printer model / command profile", 13f, ink, true).apply {
-            setPadding(0, dp(12), 0, dp(5))
-        })
-        val models = listOf(
-            "Generic ESC/POS", "Xprinter", "HOIN", "Rongta", "GOOJPRT",
-            "Zjiang", "MTP", "Epson TM", "Bixolon", "SNBC", "Custom / Unknown"
-        )
-        val modelSpinner = Spinner(this)
-        modelSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, models)
-        selectedPrinterProfile = prefs.getString("printer_profile", "Generic ESC/POS") ?: "Generic ESC/POS"
-        modelSpinner.setSelection(models.indexOf(selectedPrinterProfile).coerceAtLeast(0))
-        modelSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
-                selectedPrinterProfile = models[position]
-                prefs.edit().putString("printer_profile", selectedPrinterProfile).apply()
+        addGap(content, 22)
+        content.addView(text("Print a document", 18f, ink, true))
+        addGap(content, 10)
+        val document = card()
+        document.addView(text("PDF printing", 16f, ink, true))
+        addGap(document, 5)
+        document.addView(text("Choose a PDF from your device and print it directly to your connected thermal printer.", 12f, muted))
+        addGap(document, 14)
+        document.addView(button("Choose PDF file", "＋", true) { openPdfPicker() },
+            LinearLayout.LayoutParams(-1, dp(50)))
+        content.addView(document)
+
+        addGap(content, 22)
+        content.addView(text("Print settings", 18f, ink, true))
+        addGap(content, 10)
+        val settings = card()
+        settings.addView(text("Printer model", 13f, ink, true))
+        addGap(settings, 6)
+        val models = listOf("Generic ESC/POS", "Xprinter", "HOIN", "Rongta", "GOOJPRT", "Zjiang", "MTP", "Epson TM", "Bixolon", "SNBC", "Custom / Unknown")
+        val modelSpinner = Spinner(this).apply {
+            adapter = spinnerAdapter(models)
+            selectedPrinterProfile = prefs.getString("printer_profile", "Generic ESC/POS") ?: "Generic ESC/POS"
+            setSelection(models.indexOf(selectedPrinterProfile).coerceAtLeast(0))
+            onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    selectedPrinterProfile = models[position]
+                    prefs.edit().putString("printer_profile", selectedPrinterProfile).apply()
+                }
+                override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
             }
-            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
         }
-        settingsCard.addView(modelSpinner)
-
-        settingsCard.addView(label("Paper width", 13f, ink, true).apply {
-            setPadding(0, dp(12), 0, dp(5))
-        })
-        val paperOptions = listOf(
-            "80 mm thermal roll", "58 mm thermal roll",
-            "A4 document (scaled to thermal)", "A5 document (scaled to thermal)",
-            "US Letter (scaled to thermal)", "US Legal (scaled to thermal)",
-            "4 x 6 inch (scaled to thermal)"
-        )
-        val paperSpinner = Spinner(this)
-        paperSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, paperOptions)
-        val savedPaper = prefs.getString("paper_profile", "80 mm thermal roll")
-        paperSpinner.setSelection(paperOptions.indexOf(savedPaper).coerceAtLeast(0))
-        paperSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
-                // Current raster engine supports standard 58mm and 80mm dot widths.
-                selectedPaperDots = if (position == 1) 384 else 576
-                prefs.edit()
-                    .putString("paper_profile", paperOptions[position])
-                    .putInt("paper_dots", selectedPaperDots)
-                    .apply()
+        settings.addView(modelSpinner, LinearLayout.LayoutParams(-1, dp(48)))
+        addGap(settings, 15)
+        settings.addView(text("Paper size", 13f, ink, true))
+        addGap(settings, 6)
+        val paperOptions = listOf("80 mm thermal roll", "58 mm thermal roll", "A4 (scaled to thermal)", "A5 (scaled to thermal)", "US Letter (scaled to thermal)", "US Legal (scaled to thermal)", "4 × 6 inch (scaled to thermal)")
+        val paperSpinner = Spinner(this).apply {
+            adapter = spinnerAdapter(paperOptions)
+            val saved = prefs.getString("paper_profile", "80 mm thermal roll")
+            setSelection(paperOptions.indexOf(saved).coerceAtLeast(0))
+            onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    selectedPaperDots = if (position == 1) 384 else 576
+                    prefs.edit().putString("paper_profile", paperOptions[position])
+                        .putInt("paper_dots", selectedPaperDots).apply()
+                }
+                override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
             }
-            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
         }
-        settingsCard.addView(paperSpinner)
-        settingsCard.addView(label(
-            "Model profiles are compatibility presets. Actual features depend on your printer firmware.",
-            11f, muted
-        ).apply { setPadding(0, dp(8), 0, 0) })
-        content.addView(settingsCard, marginBottom(14))
+        settings.addView(paperSpinner, LinearLayout.LayoutParams(-1, dp(48)))
+        addGap(settings, 7)
+        settings.addView(text("58 mm and 80 mm are the supported thermal widths. Other document formats are scaled to the selected roll.", 11f, muted))
+        content.addView(settings)
 
-        val serviceCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(16))
-            background = rounded(Color.WHITE, 20f, Color.rgb(229,234,242))
-        }
-        serviceCard.addView(label("ANDROID PRINT SERVICE", 11f, muted, true))
-        serviceCard.addView(label("Print from any supported Android app", 16f, ink, true).apply {
-            setPadding(0, dp(7), 0, dp(4))
-        })
-        serviceCard.addView(label(
-            "Enable PrintNova in Android Print settings. Then open a PDF, document or image and choose Print.",
-            12f, muted
-        ))
-        serviceCard.addView(actionButton("Open print service settings", navy, Color.WHITE) {
-            try {
-                startActivity(Intent(android.provider.Settings.ACTION_PRINT_SETTINGS))
-            } catch (_: Exception) {
-                toast("Open Android Settings > Printing")
-            }
-        }.apply { setPadding(dp(10), 0, dp(10), 0) },
-            LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(12) })
-        content.addView(serviceCard, marginBottom(14))
+        addGap(content, 22)
+        content.addView(text("Android print service", 18f, ink, true))
+        addGap(content, 10)
+        val service = card()
+        service.addView(text("Print from other apps", 16f, ink, true))
+        addGap(service, 5)
+        service.addView(text("Enable PrintNova in Android Printing settings to send supported documents from other apps.", 12f, muted))
+        addGap(service, 14)
+        service.addView(button("Open print settings", "⚙", false) {
+            try { startActivity(Intent(android.provider.Settings.ACTION_PRINT_SETTINGS)) }
+            catch (_: Exception) { toast("Open Android Settings → Connected devices → Printing") }
+        }, LinearLayout.LayoutParams(-1, dp(50)))
+        content.addView(service)
 
-        val webCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(14))
-            background = rounded(Color.WHITE, 20f, Color.rgb(229,234,242))
-        }
-        webCard.addView(label("POS SYSTEM", 11f, muted, true))
-        webCard.addView(label("Your POS is ready", 15f, ink, true).apply {
-            setPadding(0, dp(5), 0, 0)
-        })
-        webCard.addView(label(
-            "Connect a printer above, then use your POS receipt print button.",
-            12f, muted
-        ).apply { setPadding(0, 0, 0, dp(10)) })
-
-        // Create and attach the WebView before onCreate configures or loads it.
-        // Previously webView was declared lateinit but never instantiated,
-        // causing the app to crash immediately on launch.
-        webView = WebView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(-1, dp(520))
-            setBackgroundColor(Color.WHITE)
-        }
-        webCard.addView(webView)
-        content.addView(webCard)
-
-        val footer = label(
-            "Developed by Sheheran Nazar\nSri Lankan Android Developer",
-            11f, muted
-        ).apply {
+        addGap(content, 22)
+        statusText = text("Ready when you are. Connect a printer to get started.", 12f, muted).apply {
             gravity = Gravity.CENTER
-            setPadding(dp(8), dp(20), dp(8), dp(8))
+            setPadding(dp(8), dp(8), dp(8), dp(8))
         }
-        content.addView(footer)
+        content.addView(statusText)
+        addGap(content, 8)
+        content.addView(text("Developed by Sheheran Nazar · Sri Lankan Android Developer", 10f, muted).apply {
+            gravity = Gravity.CENTER
+        })
 
         scroll.addView(content)
-        outer.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        setContentView(outer)
+        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        setContentView(root)
     }
 
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+    private fun spinnerAdapter(items: List<String>): ArrayAdapter<String> =
+        ArrayAdapter(this, android.R.layout.simple_spinner_item, items).also {
+            it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        }
 
-    private fun marginBottom(value: Int): LinearLayout.LayoutParams =
-        LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(value) }
+    private fun openPdfPicker() {
+        val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/pdf"
+        }
+        startActivityForResult(pick, REQUEST_PDF)
+    }
+
+    @Deprecated("Deprecated by Android, retained for compatibility with minSdk 26")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_PDF && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            status("Preparing PDF for printing…")
+            thread {
+                try {
+                    contentResolver.openInputStream(uri)?.use { printPdfStream(it) }
+                        ?: throw IllegalStateException("Cannot open selected PDF")
+                } catch (e: Exception) {
+                    runOnUiThread { status("PDF print failed: ${e.message}") }
+                }
+            }
+        }
+    }
 
     private fun requestBluetoothPermissionIfNeeded() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
@@ -313,26 +313,18 @@ class MainActivity : Activity() {
             return
         }
         val adapter = BluetoothAdapter.getDefaultAdapter()
-        if (adapter == null) {
-            toast("This device does not support Bluetooth")
-            return
-        }
-        if (!adapter.isEnabled) {
-            startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
-            return
-        }
+        if (adapter == null) { toast("This device does not support Bluetooth"); return }
+        if (!adapter.isEnabled) { startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)); return }
         val devices = adapter.bondedDevices?.toList().orEmpty()
         if (devices.isEmpty()) {
-            toast("Pair the printer in Android Bluetooth Settings first")
+            toast("Pair your printer in Android Bluetooth settings first")
             startActivity(Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS))
             return
         }
         val labels = devices.map { "${it.name ?: "Unknown printer"}  •  ${it.address}" }
-        AlertDialog.Builder(this)
-            .setTitle("Select paired printer")
-            .setItems(labels.toTypedArray()) { _: android.content.DialogInterface, which: Int -> connectToPrinter(devices[which]) }
-            .setNegativeButton("Cancel", null)
-            .show()
+        AlertDialog.Builder(this).setTitle("Choose a paired printer")
+            .setItems(labels.toTypedArray()) { _, which -> connectToPrinter(devices[which]) }
+            .setNegativeButton("Cancel", null).show()
     }
 
     @SuppressLint("MissingPermission")
@@ -347,14 +339,15 @@ class MainActivity : Activity() {
                 connectedDeviceName = device.name ?: device.address
                 prefs.edit().putString("printer_address", device.address).apply()
                 runOnUiThread {
-                    printerText.text = "Connected: $connectedDeviceName"
-                    status("Printer connected")
+                    printerText.text = "Connected · $connectedDeviceName"
+                    connectionIndicator.background = rounded(Color.rgb(31, 176, 121), 50f)
+                    status("Printer connected and ready")
                     toast("Printer connected")
                 }
             } catch (e: Exception) {
                 runOnUiThread {
                     status("Connection failed: ${e.message ?: "Check printer"}")
-                    toast("Could not connect. Check printer is paired and powered on.")
+                    toast("Could not connect. Check that the printer is paired and powered on.")
                 }
             }
         }
@@ -362,54 +355,7 @@ class MainActivity : Activity() {
 
     private fun restorePrinterLabel() {
         val address = prefs.getString("printer_address", null)
-        if (address != null) printerText.text = "Saved: $address"
-    }
-
-    private inner class PosPrinterBridge {
-        @JavascriptInterface
-        fun isPrinterConnected(): Boolean = bluetoothSocket?.isConnected == true
-
-        @JavascriptInterface
-        fun printReceiptText(receiptText: String) {
-            if (receiptText.isBlank()) {
-                runOnUiThread { status("Receipt is empty") }
-                return
-            }
-            thread {
-                try {
-                    if (bluetoothSocket?.isConnected != true) {
-                        runOnUiThread { status("Connect your Bluetooth printer first") }
-                        return@thread
-                    }
-                    val output = bluetoothSocket?.outputStream
-                        ?: throw IllegalStateException("Printer is disconnected")
-                    output.write(byteArrayOf(0x1B, 0x40))
-                    output.write(receiptText.toByteArray(Charsets.UTF_8))
-                    output.write(byteArrayOf(0x0A, 0x0A, 0x0A))
-                    output.flush()
-                    runOnUiThread { status("Receipt sent to printer") }
-                } catch (e: Exception) {
-                    runOnUiThread { status("Text print failed: ${e.message}") }
-                }
-            }
-        }
-
-        @JavascriptInterface
-        fun printPdfBase64(base64Pdf: String) {
-            try {
-                val clean = base64Pdf.substringAfter("base64,", base64Pdf)
-                val bytes = android.util.Base64.decode(clean, android.util.Base64.DEFAULT)
-                runOnUiThread { status("Preparing receipt…") }
-                thread { printPdfBytes(bytes) }
-            } catch (e: Exception) {
-                runOnUiThread { status("Could not read PDF: ${e.message}") }
-            }
-        }
-
-        @JavascriptInterface
-        fun showMessage(message: String) {
-            runOnUiThread { status(message.take(120)) }
-        }
+        if (address != null) printerText.text = "Previously paired · $address"
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
@@ -424,7 +370,7 @@ class MainActivity : Activity() {
             else -> null
         }
         if (uri != null && (intent.type == "application/pdf" || uri.toString().endsWith(".pdf", true))) {
-            status("PDF received • printing…")
+            status("PDF received · preparing to print…")
             thread {
                 try {
                     contentResolver.openInputStream(uri)?.use { printPdfStream(it) }
@@ -446,18 +392,16 @@ class MainActivity : Activity() {
 
     private fun printPdfBytes(bytes: ByteArray) {
         if (bluetoothSocket?.isConnected != true) {
-            runOnUiThread {
-                status("Connect your Bluetooth printer first")
-                toast("Connect printer before printing")
-            }
+            runOnUiThread { status("Connect your Bluetooth printer first"); toast("Connect printer before printing") }
             return
         }
         var descriptor: ParcelFileDescriptor? = null
+        var renderer: PdfRenderer? = null
         try {
             val temp = java.io.File(cacheDir, "receipt-${System.currentTimeMillis()}.pdf")
             temp.writeBytes(bytes)
             descriptor = ParcelFileDescriptor.open(temp, ParcelFileDescriptor.MODE_READ_ONLY)
-            val renderer = PdfRenderer(descriptor)
+            renderer = PdfRenderer(descriptor)
             for (pageIndex in 0 until renderer.pageCount) {
                 renderer.openPage(pageIndex).use { page ->
                     val width = selectedPaperDots
@@ -469,13 +413,13 @@ class MainActivity : Activity() {
                     bitmap.recycle()
                 }
             }
-            renderer.close()
-            sendBytes(byteArrayOf(0x1B, 0x64, 0x04)) // Feed 4 lines
-            sendBytes(byteArrayOf(0x1D, 0x56, 0x00)) // Full cut (if supported)
-            runOnUiThread { status("Receipt sent to $connectedDeviceName") }
+            sendBytes(byteArrayOf(0x1B, 0x64, 0x04))
+            sendBytes(byteArrayOf(0x1D, 0x56, 0x00))
+            runOnUiThread { status("PDF sent to $connectedDeviceName") }
         } catch (e: Exception) {
             runOnUiThread { status("Print error: ${e.message}") }
         } finally {
+            try { renderer?.close() } catch (_: Exception) {}
             try { descriptor?.close() } catch (_: Exception) {}
         }
     }
@@ -484,25 +428,20 @@ class MainActivity : Activity() {
         val widthBytes = (bitmap.width + 7) / 8
         val height = bitmap.height
         val out = ByteArrayOutputStream()
-        // GS v 0: raster bit image, normal size
-        out.write(byteArrayOf(
-            0x1D, 0x76, 0x30, 0x00,
+        out.write(byteArrayOf(0x1D, 0x76, 0x30, 0x00,
             (widthBytes and 0xFF).toByte(), ((widthBytes shr 8) and 0xFF).toByte(),
-            (height and 0xFF).toByte(), ((height shr 8) and 0xFF).toByte()
-        ))
-        for (y in 0 until height) {
-            for (xb in 0 until widthBytes) {
-                var value = 0
-                for (bit in 0..7) {
-                    val x = xb * 8 + bit
-                    if (x < bitmap.width) {
-                        val pixel = bitmap.getPixel(x, y)
-                        val luminance = (Color.red(pixel) * 299 + Color.green(pixel) * 587 + Color.blue(pixel) * 114) / 1000
-                        if (luminance < 180) value = value or (1 shl (7 - bit))
-                    }
+            (height and 0xFF).toByte(), ((height shr 8) and 0xFF).toByte()))
+        for (y in 0 until height) for (xb in 0 until widthBytes) {
+            var value = 0
+            for (bit in 0..7) {
+                val x = xb * 8 + bit
+                if (x < bitmap.width) {
+                    val pixel = bitmap.getPixel(x, y)
+                    val luminance = (Color.red(pixel) * 299 + Color.green(pixel) * 587 + Color.blue(pixel) * 114) / 1000
+                    if (luminance < 180) value = value or (1 shl (7 - bit))
                 }
-                out.write(value)
             }
+            out.write(value)
         }
         sendBytes(out.toByteArray())
     }
@@ -515,27 +454,23 @@ class MainActivity : Activity() {
     }
 
     private fun printTestReceipt() {
-        if (bluetoothSocket?.isConnected != true) {
-            toast("Connect a printer first")
-            return
-        }
+        if (bluetoothSocket?.isConnected != true) { toast("Connect a printer first"); return }
         thread {
             try {
-                val text = """
+                val paper = if (selectedPaperDots == 384) "58mm" else "80mm"
+                val receipt = """
                     PRINTNOVA
                     BLUETOOTH TEST PRINT
                     --------------------------------
-                    80mm ESC/POS PRINTER
+                    Paper: $paper
                     Connection: SUCCESS
                     --------------------------------
                     Thank you!
 
 
                 """.trimIndent()
-                val bytes = byteArrayOf(0x1B, 0x40) + text.toByteArray(Charsets.UTF_8) +
-                        byteArrayOf(0x1D, 0x56, 0x00)
-                sendBytes(bytes)
-                runOnUiThread { status("Test receipt printed") }
+                sendBytes(byteArrayOf(0x1B, 0x40) + receipt.toByteArray(Charsets.UTF_8) + byteArrayOf(0x1D, 0x56, 0x00))
+                runOnUiThread { status("Test receipt printed successfully") }
             } catch (e: Exception) {
                 runOnUiThread { status("Test print failed: ${e.message}") }
             }
@@ -543,12 +478,10 @@ class MainActivity : Activity() {
     }
 
     private fun status(message: String) {
-        runOnUiThread { statusText.text = message }
+        runOnUiThread { if (::statusText.isInitialized) statusText.text = message }
     }
 
-    private fun toast(message: String) {
-        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
-    }
+    private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
 
     override fun onDestroy() {
         try { bluetoothSocket?.close() } catch (_: Exception) {}

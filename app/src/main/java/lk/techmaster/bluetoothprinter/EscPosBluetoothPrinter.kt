@@ -109,7 +109,7 @@ object EscPosBluetoothPrinter {
             PackageManager.PERMISSION_GRANTED
         ) {
             throw SecurityException(
-                "Bluetooth permission is not granted. Open PrintNovaer and allow Nearby devices."
+                "Bluetooth permission is not granted. Open PrintNova and allow Nearby devices."
             )
         }
     }
