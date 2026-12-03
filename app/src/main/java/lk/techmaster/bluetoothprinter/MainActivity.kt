@@ -261,8 +261,22 @@ class MainActivity : Activity() {
             background = rounded(Color.WHITE, 20f, Color.rgb(229,234,242))
         }
         webCard.addView(label("POS SYSTEM", 11f, muted, true))
-        webCard.addView(label("Your POS is ready", 15f, ink, true).apply { setPadding(0, dp(5), 0, 0) })
-        webCard.addView(label("Connect a printer above, then use your POS receipt print button.", 12f, muted))
+        webCard.addView(label("Your POS is ready", 15f, ink, true).apply {
+            setPadding(0, dp(5), 0, 0)
+        })
+        webCard.addView(label(
+            "Connect a printer above, then use your POS receipt print button.",
+            12f, muted
+        ).apply { setPadding(0, 0, 0, dp(10)) })
+
+        // Create and attach the WebView before onCreate configures or loads it.
+        // Previously webView was declared lateinit but never instantiated,
+        // causing the app to crash immediately on launch.
+        webView = WebView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(-1, dp(520))
+            setBackgroundColor(Color.WHITE)
+        }
+        webCard.addView(webView)
         content.addView(webCard)
 
         val footer = label(
