@@ -1,0 +1,41 @@
+
+name: Extract PrintNova Project
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: true
+
+      - name: Extract project ZIP
+        run: |
+          set -e
+
+          mkdir -p /tmp/printnova
+
+          unzip -o PrintNova-GitHub-Upload.zip -d /tmp/printnova
+
+          cp -a /tmp/printnova/. .
+
+          rm -rf /tmp/printnova
+
+          echo "Project extracted successfully!"
+
+      - name: Commit project files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add -A
+          git commit -m "Upload complete PrintNova Android project" || true
+          git push
