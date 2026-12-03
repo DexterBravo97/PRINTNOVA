@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">PrintNova Bluetooth Printer</string>
+    <string name="print_service_name">PrintNova Bluetooth Print Service</string>
+</resources>
